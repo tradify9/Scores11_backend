@@ -15,7 +15,9 @@ const teamScoreSchema = new mongoose.Schema({
   runs: { type: Number, default: 0 },
   wickets: { type: Number, default: 0 },
   overs: { type: String, default: '0.0' },
-  innings: { type: Number, default: 1 }
+  innings: { type: Number, default: 1 },
+  // Test matches: every innings of the team, e.g. '250 & 180/4d'
+  display: String
 });
 
 const tossSchema = new mongoose.Schema({
@@ -40,7 +42,10 @@ const resultSchema = new mongoose.Schema({
 const scoringRulesSchema = new mongoose.Schema({
   ballType: { type: String, enum: ['leather', 'tennis', 'rubber', 'custom'], default: 'leather' },
   matchCategory: { type: String, enum: ['standard', 'professional', 'casual', 'gully', 'child', 'indoor', 'custom'], default: 'standard' },
-  penaltyOvers: { type: Number, default: 0 }
+  penaltyOvers: { type: Number, default: 0 },
+  // Test matches only: scheduled days and the follow-on lead (ICC Law 14.1)
+  testDays: { type: Number },
+  followOnRuns: { type: Number }
 }, { _id: false });
 
 const battingScorecardSchema = new mongoose.Schema({
@@ -108,6 +113,9 @@ const inningsSchema = new mongoose.Schema({
     balls: { type: Number, default: 0 }
   },
   isCompleted: { type: Boolean, default: false },
+  // Test matches: innings closed by declaration / batting again after follow-on
+  isDeclared: { type: Boolean, default: false },
+  isFollowOn: { type: Boolean, default: false },
   continuation: {
     afterOvers: { type: Boolean, default: false },
     afterAllOut: { type: Boolean, default: false },

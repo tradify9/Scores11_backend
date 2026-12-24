@@ -50,7 +50,9 @@ const toPlainDiscovery = (item) => ({
   isPro: !!item.isPro,
   isVerified: !!item.isVerified,
   details: item.details || {},
-  contact: item.contact || {},
+  // Privacy: phone/email are never exposed publicly; people connect via in-app chat.
+  contact: {},
+  userId: item.userId?._id?.toString?.() || item.userId?.toString?.() || null,
   socialLinks: item.socialLinks || {},
   availability: item.availability || 'available',
   hourlyRate: item.hourlyRate,
@@ -167,7 +169,9 @@ export const discoveryService = {
             isPro: false,
             isVerified: true,
             availability: 'available',
-            contact: { phone: player.phone, email: player.email },
+            contact: {},
+            playerId: player._id?.toString(),
+            userId: player.user?._id?.toString?.() || player.user?.toString?.() || null,
             details: {
               role: player.role,
               team: player.team?.name || player.teamName,
@@ -186,13 +190,11 @@ export const discoveryService = {
         userQuery.$or = [
           { fullName: queryText },
           { username: queryText },
-          { email: queryText },
-          { phone: queryText },
         ];
       }
       tasks.push(
         User.find(userQuery)
-          .select('fullName username email phone avatar cricketProfile stats createdAt updatedAt')
+          .select('fullName username avatar cricketProfile stats createdAt updatedAt')
           .sort({ updatedAt: -1 })
           .limit(max)
           .lean()
@@ -208,7 +210,9 @@ export const discoveryService = {
             isPro: false,
             isVerified: true,
             availability: 'available',
-            contact: { phone: user.phone, email: user.email },
+            contact: {},
+            playerId: user.cricketProfile?.playerId?.toString?.() || null,
+            userId: user._id?.toString(),
             details: {
               role: user.cricketProfile?.playerType || 'batsman',
               battingStyle: user.cricketProfile?.battingStyle,

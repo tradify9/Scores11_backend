@@ -182,7 +182,13 @@ export const scoringController = {
       const result = await scoringService.endInnings(
         req.params.matchId,
         req.user.userId,
-        { inningsNumber: req.body?.inningsNumber, force: req.body?.force === true }
+        {
+          inningsNumber: req.body?.inningsNumber,
+          force: req.body?.force === true,
+          // Test matches only
+          declare: req.body?.declare === true,
+          followOn: req.body?.followOn === true
+        }
       );
       res.status(200).json({
         success: true,

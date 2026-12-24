@@ -49,10 +49,15 @@ export const createMatchSchema = Joi.object({
   ballType: Joi.string().valid('leather', 'tennis', 'rubber', 'custom').default('leather'),
   matchCategory: Joi.string().valid('standard', 'professional', 'casual', 'gully', 'child', 'indoor', 'custom').default('standard'),
   penaltyOvers: Joi.number().min(0).default(0),
+  // Test matches: scheduled days decide the follow-on lead (ICC Law 14.1)
+  testDays: Joi.number().integer().min(1).max(5).optional(),
+  followOnRuns: Joi.number().integer().min(1).max(500).optional(),
   scoringRules: Joi.object({
     ballType: Joi.string().valid('leather', 'tennis', 'rubber', 'custom').default('leather'),
     matchCategory: Joi.string().valid('standard', 'professional', 'casual', 'gully', 'child', 'indoor', 'custom').default('standard'),
-    penaltyOvers: Joi.number().min(0).default(0)
+    penaltyOvers: Joi.number().min(0).default(0),
+    testDays: Joi.number().integer().min(1).max(5).optional(),
+    followOnRuns: Joi.number().integer().min(1).max(500).optional()
   }).optional()
 });
 

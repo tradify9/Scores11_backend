@@ -75,6 +75,12 @@ getProfile: catchAsync(async (req, res) => {
     res.json(new ApiResponse(200, 'User unfollowed successfully', result));
   }),
 
+  removeFollower: catchAsync(async (req, res) => {
+    // Removing a follower = that user unfollows me.
+    const result = await userService.unfollowUser(String(req.params.userId), String(req.user.userId));
+    res.json(new ApiResponse(200, 'Follower removed successfully', result));
+  }),
+
   getFollowers: catchAsync(async (req, res) => {
     const { followers, pagination } = await userService.getFollowers(
       req.params.userId || req.user.userId,

@@ -1,15 +1,16 @@
 import express from 'express';
 import discoveryController from './discovery.controller.js';
 import { authenticate } from '../../middleware/auth.middleware.js';
+import { stripContact } from '../../middleware/stripContact.middleware.js';
 
 const router = express.Router();
 
 // Public routes
-router.get('/items', discoveryController.getAllDiscoveryItems);
-router.get('/items/:id', discoveryController.getDiscoveryItemById);
-router.get('/nearby', discoveryController.getNearbyItems);
-router.get('/popular', discoveryController.getPopularItems);
-router.get('/featured', discoveryController.getFeaturedProItems);
+router.get('/items', stripContact, discoveryController.getAllDiscoveryItems);
+router.get('/items/:id', stripContact, discoveryController.getDiscoveryItemById);
+router.get('/nearby', stripContact, discoveryController.getNearbyItems);
+router.get('/popular', stripContact, discoveryController.getPopularItems);
+router.get('/featured', stripContact, discoveryController.getFeaturedProItems);
 router.get('/locations', discoveryController.getLocations);
 
 // Protected routes

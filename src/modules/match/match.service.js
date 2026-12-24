@@ -120,6 +120,12 @@ export const matchService = {
       penaltyOvers: matchData.penaltyOvers || matchData.scoringRules?.penaltyOvers
     });
 
+    const isTestFormat = (matchData.format || '').toString().toLowerCase() === 'test';
+    const testDays = Number(matchData.testDays || matchData.scoringRules?.testDays) || 5;
+    // ICC Law 14.1.1: 5+ days 200, 3-4 days 150, 2 days 100, 1 day 75.
+    const followOnRuns = Number(matchData.followOnRuns || matchData.scoringRules?.followOnRuns) ||
+      (testDays >= 5 ? 200 : testDays >= 3 ? 150 : testDays === 2 ? 100 : 75);
+
     const newMatchData = {
       team1: team1Id,
       team2: team2Id,
@@ -131,11 +137,14 @@ export const matchService = {
       format: matchData.format || 't20',
       matchType: matchData.matchType || 'league',
       venue: matchData.venue,
-      overs: matchData.overs || 20,
+      // Test matches have no overs limit (0 = unlimited); innings end by
+      // all out or declaration.
+      overs: isTestFormat ? 0 : (matchData.overs || 20),
       scoringRules: {
         ballType: normalizedScoringRules.ballType,
         matchCategory: normalizedScoringRules.matchCategory,
-        penaltyOvers: normalizedScoringRules.penaltyOvers
+        penaltyOvers: isTestFormat ? 0 : normalizedScoringRules.penaltyOvers,
+        ...(isTestFormat ? { testDays, followOnRuns } : {})
       }
     };
     

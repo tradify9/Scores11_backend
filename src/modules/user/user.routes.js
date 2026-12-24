@@ -46,6 +46,7 @@ router.post('/cover', upload.single('cover'), userController.uploadCoverPhoto);
 
 router.post('/follow/:userId', validate(followSchema,'params'), userController.followUser);
 router.delete('/follow/:userId', validate(followSchema,'params'), userController.unfollowUser);
+router.delete('/followers/:userId', validate(followSchema,'params'), userController.removeFollower);
 
 router.get('/followers', userController.getFollowers);
 router.get('/following', userController.getFollowing);

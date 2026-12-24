@@ -1,5 +1,6 @@
 import { playerService } from './player.service.js';
 import { playerMatchesService } from './playerMatches.service.js';
+import { resolvePlayerId } from './resolvePlayer.js';
 import { performanceService } from '../performance/performance.service.js';
 import { createPlayerSchema } from './player.validation.js';
 import ApiResponse from '../../utils/ApiResponse.js';
@@ -28,17 +29,24 @@ export const playerController = {
   }),
 
   getPlayerByIdPublic: catchAsync(async (req, res) => {
-    const player = await playerService.getPlayerByIdPublic(req.params.id);
+    const id = (await resolvePlayerId(req.params.id)) || req.params.id;
+    const player = await playerService.getPlayerByIdPublic(id);
     res.json(new ApiResponse(200, 'Player retrieved', player));
   }),
 
   getFullPlayerProfile: catchAsync(async (req, res) => {
-    const profile = await playerService.getFullPlayerProfile(req.params.id);
+    const id = (await resolvePlayerId(req.params.id)) || req.params.id;
+    const profile = await playerService.getFullPlayerProfile(id);
     res.json(new ApiResponse(200, 'Player profile retrieved', profile));
   }),
 
   getPlayerMatches: catchAsync(async (req, res) => {
-    const { matches, pagination, player } = await playerMatchesService.getPlayerMatches(req.params.id, req.query);
+    const id = await resolvePlayerId(req.params.id);
+    if (!id) {
+      // A registered user without a Player record simply has no matches yet.
+      return res.json(new ApiResponse(200, 'Player matches retrieved successfully', [], { pagination: { page: 1, limit: 0, total: 0, pages: 0 }, player: null }));
+    }
+    const { matches, pagination, player } = await playerMatchesService.getPlayerMatches(id, req.query);
     res.json(new ApiResponse(200, 'Player matches retrieved successfully', matches, { pagination, player }));
   }),
 

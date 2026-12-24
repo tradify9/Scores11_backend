@@ -27,6 +27,15 @@ import {
   normalizeWicketType,
   normalizeScoringRules
 } from '../../utils/cricketScoringRules.js';
+import {
+  TEST_MAX_INNINGS,
+  finalizeTestResult,
+  followOnInfo,
+  isTestMatch,
+  testChaseState,
+  testScoreDisplay,
+  testTeamsForInnings
+} from './testMatch.js';
 
 // Law 17.8: a bowler may not bowl two consecutive overs. Enforced for
 // standard/professional matches; gully, casual, indoor, child and custom
@@ -445,7 +454,7 @@ let currentInningsIndex = match.innings.findIndex(i => i.inningsNumber === match
     
     // 2. Overs limit check
     const legalOvers = innings.totalOvers + (innings.totalBalls / 6);
-    if (legalOvers >= match.overs && innings.continuation?.afterOvers !== true) {
+    if (!isTestMatch(match) && legalOvers >= match.overs && innings.continuation?.afterOvers !== true) {
       throw new ApiError(400, `Innings overs completed (${match.overs}). Enable innings continuation to keep scoring.`);
     }
 
@@ -716,8 +725,18 @@ let currentInningsIndex = match.innings.findIndex(i => i.inningsNumber === match
     }
     innings.currentPartnership.runs += batsmanRuns; // Extras not counted in partnership
 
+    // Test: 4th-innings target (no required rate - no overs limit)
+    if (isTestMatch(match) && match.currentInnings === TEST_MAX_INNINGS) {
+      const chase = testChaseState(match, innings);
+      if (chase) {
+        if (!match.result) match.result = {};
+        match.result.target = chase.target;
+        match.result.requiredRuns = chase.requiredRuns;
+      }
+    }
+
     // RRR CALCULATION for 2nd innings
-    if (match.currentInnings === 2 && match.innings[0]) {
+    if (!isTestMatch(match) && match.currentInnings === 2 && match.innings[0]) {
       const chase = calculateChaseState(match, innings);
       if (chase) {
         if (!match.result) match.result = {};
@@ -784,6 +803,7 @@ let currentInningsIndex = match.innings.findIndex(i => i.inningsNumber === match
         innings: 2
       };
     }
+    if (isTestMatch(match)) applyTestScoreDisplay(match);
 
     // Add commentary
     if (!match.commentary) match.commentary = [];
@@ -846,7 +866,14 @@ let currentInningsIndex = match.innings.findIndex(i => i.inningsNumber === match
       }
     }
 
-    if (match.currentInnings === 2 && match.innings[0]) {
+    if (isTestMatch(match)) {
+      if (match.currentInnings === TEST_MAX_INNINGS && finalizeTestResult(match)) {
+        completeTestMatch(match);
+        match.markModified('result');
+        match.markModified('innings');
+        match.markModified('score');
+      }
+    } else if (match.currentInnings === 2 && match.innings[0]) {
       const didFinalize = finalizeSecondInningsResult(match, {
         continueAfterTarget: continueAfterTarget === true || innings.continuation?.afterTarget === true
       });
@@ -1071,7 +1098,17 @@ let currentInningsIndex = match.innings.findIndex(i => i.inningsNumber === match
       }
     }
 
-    if (currentInningsNumber === 2 && match.innings[0]) {
+    if (isTestMatch(match)) {
+      applyTestScoreDisplay(match);
+      match.result ??= {};
+      const chase = currentInningsNumber === TEST_MAX_INNINGS ? testChaseState(match, innings) : null;
+      match.result.target = chase?.target ?? null;
+      match.result.requiredRuns = chase?.requiredRuns ?? null;
+      match.result.winner = null;
+      match.result.margin = null;
+      match.result.method = null;
+      match.result.message = null;
+    } else if (currentInningsNumber === 2 && match.innings[0]) {
       const chase = calculateChaseState(match, innings);
       match.result ??= {};
       match.result.target = chase.target;
@@ -1170,7 +1207,7 @@ let currentInningsIndex = match.innings.findIndex(i => i.inningsNumber === match
       innings.isCompleted = false;
       innings.endTime = undefined;
       match.status = MATCH_STATUS.LIVE;
-      if (match.currentInnings === 2) {
+      if (!isTestMatch(match) && match.currentInnings === 2) {
         // Keep a DLS revision: the chase target stays the revised one.
         const dls = match.result?.dls?.inningsNumber === 2 ? match.result.dls : undefined;
         match.result = dls
@@ -1293,7 +1330,7 @@ console.log('[LIVE] getLiveScore populated:', {
     const runRate = currentOvers > 0 ? statCalculator.calculateRunRate(currentInnings.totalRuns, currentOvers) : '0.00';
     
     let rrr = null;
-    if (match.currentInnings === 2 && match.innings?.[0]) {
+    if (!isTestMatch(match) && match.currentInnings === 2 && match.innings?.[0]) {
       const chase = calculateChaseState(match, currentInnings);
       rrr = chase?.requiredRunRate || null;
     }
@@ -1363,7 +1400,9 @@ console.log('[LIVE] getLiveScore populated:', {
         team2: match.team2 || { name: 'Team 2', shortName: 'T2' },
         status: match.status || 'scheduled',
         currentInnings: currentInningNum,
-        overs: match.overs || 20
+        format: match.format,
+        overs: isTestMatch(match) ? 0 : (match.overs || 20),
+        test: isTestMatch(match) ? buildTestState(match) : null
       },
       score: safeScore,
       scorecard: {
@@ -1514,6 +1553,8 @@ console.log('[LIVE] getLiveScore populated:', {
       totalBalls: innings.totalBalls,
       // totalOvers = completed overs, totalBalls = balls into the current over (0-5)
       overs: `${innings.totalOvers || 0}.${innings.totalBalls || 0}`,
+      isDeclared: Boolean(innings.isDeclared),
+      isFollowOn: Boolean(innings.isFollowOn),
       extras: innings.extras,
       battingScorecard: innings.battingScorecard.map((b, idx) => {
         const row = b.toObject ? b.toObject() : b;
@@ -1664,6 +1705,64 @@ console.log('[LIVE] getLiveScore populated:', {
       currentPartnership: innings.currentPartnership
     }));
 
+    // MVP: aggregate batting + bowling + fielding points per player across all innings.
+    const mvpRows = new Map();
+    const mvpRow = (playerRef, teamRef) => {
+      const payload = playerPayload(playerRef?._id || playerRef);
+      if (!payload?._id) return null;
+      const id = payload._id.toString();
+      if (!mvpRows.has(id)) {
+        mvpRows.set(id, {
+          playerId: id,
+          playerName: payload.playerName || payload.name || 'Player',
+          team: teamRef || null,
+          points: 0,
+          batting: { runs: 0, balls: 0, fours: 0, sixes: 0, points: 0 },
+          bowling: { wickets: 0, runsConceded: 0, overs: 0, points: 0 },
+          fielding: { dismissals: 0, points: 0 }
+        });
+      }
+      return mvpRows.get(id);
+    };
+    inningsData.forEach(inn => {
+      inn.battingScorecard.forEach(b => {
+        const row = mvpRow(b.batsman, inn.battingTeam);
+        if (!row || !((b.balls || 0) > 0 || (b.runs || 0) > 0 || b.isOut)) return;
+        const pts = Number(b.pointsBreakdown?.battingPoints) || 0;
+        row.batting.runs += b.runs || 0;
+        row.batting.balls += b.balls || 0;
+        row.batting.fours += b.fours || 0;
+        row.batting.sixes += b.sixes || 0;
+        row.batting.points += pts;
+      });
+      inn.bowlingScorecard.forEach(b => {
+        const row = mvpRow(b.bowler, inn.bowlingTeam);
+        if (!row) return;
+        const pts = Number(b.scoringPoints) || 0;
+        row.bowling.wickets += b.wickets || 0;
+        row.bowling.runsConceded += b.runsConceded || 0;
+        row.bowling.overs += Number(b.overs) || 0;
+        row.bowling.points += pts;
+      });
+    });
+    fieldingPoints.forEach((value, id) => {
+      const row = mvpRow(id, null);
+      if (!row) return;
+      row.fielding.dismissals += value.dismissals || 0;
+      row.fielding.points += value.points || 0;
+    });
+    const mvpLeaders = Array.from(mvpRows.values())
+      .map(row => ({
+        ...row,
+        points: Number((row.batting.points + row.bowling.points + row.fielding.points).toFixed(2)),
+        batting: { ...row.batting, points: Number(row.batting.points.toFixed(2)) },
+        bowling: { ...row.bowling, points: Number(row.bowling.points.toFixed(2)) },
+        fielding: { ...row.fielding, points: Number(row.fielding.points.toFixed(2)) }
+      }))
+      .filter(row => row.points > 0)
+      .sort((a, b) => b.points - a.points || b.batting.runs - a.batting.runs || b.bowling.wickets - a.bowling.wickets)
+      .slice(0, 5);
+
     // Calculate match stats
     const matchStats = calculateMatchStats(balls, match);
     const penaltyWindow = getPenaltyChaseWindow(match, 2);
@@ -1697,8 +1796,9 @@ console.log('[LIVE] getLiveScore populated:', {
       ballByBall,
       powerplay: match.powerplay,
       commentary: match.commentary,
-      stats: matchStats
-      ,
+      stats: matchStats,
+      mvp: mvpLeaders[0] || null,
+      mvpLeaders,
       scoringRules: {
         batting: 'Final Points = (Runs / 10) × √(SR / 100); benchmark: 10 off 10 = 1.00 pt',
         bowling: 'Wicket points by batting position (pos ≤5: 2.00 pts, pos 6+: 2.00−0.20×(pos−5)) + economy adjustment (T20/≤30ov: clamp((8−E)/2,−2,+2); ODI/>30ov: clamp((6−E)/2,−2,+2); Test: 0)',
@@ -1716,7 +1816,7 @@ console.log('[LIVE] getLiveScore populated:', {
   },
 
   // Start new innings
-  startInnings: async (matchId, inningsNumber) => {
+  startInnings: async (matchId, inningsNumber, startOptions = {}) => {
     const match = await Match.findById(matchId);
     if (!match) throw new ApiError(404, 'Match not found');
 
@@ -1736,9 +1836,23 @@ console.log('[LIVE] getLiveScore populated:', {
       }
     }
 
+    const isTest = isTestMatch(match);
+    if (inningsNumber > (isTest ? TEST_MAX_INNINGS : 2)) {
+      throw new ApiError(400, isTest ? 'A Test match has at most 4 innings' : 'This match has only 2 innings');
+    }
+    const followOn = isTest && inningsNumber === 3 && startOptions.followOn === true;
+    if (followOn && !followOnInfo(match).available) {
+      throw new ApiError(400, `Follow-on needs a first-innings lead of at least ${followOnInfo(match).threshold} runs`);
+    }
+
     // Determine batting and bowling teams
     let battingTeam, bowlingTeam;
-    if (inningsNumber === 1) {
+    const testTeams = isTest && inningsNumber >= 3
+      ? testTeamsForInnings(match, inningsNumber, { followOn })
+      : null;
+    if (testTeams) {
+      ({ battingTeam, bowlingTeam } = testTeams);
+    } else if (inningsNumber === 1) {
       if (match.toss?.winner) {
         if ((match.toss.decision || 'bat').toString().toLowerCase() === 'bat') {
           battingTeam = match.toss.winner;
@@ -1759,7 +1873,7 @@ console.log('[LIVE] getLiveScore populated:', {
     }
 
     // Check if target is chaseable for second innings
-    if (inningsNumber === 2 && match.innings[0]) {
+    if (!isTest && inningsNumber === 2 && match.innings[0]) {
       const target = match.innings[0].totalRuns + 1;
       if (!match.result) match.result = {};
       match.result.target = target;
@@ -1768,6 +1882,7 @@ console.log('[LIVE] getLiveScore populated:', {
     // Create new innings
     const newInnings = {
       inningsNumber,
+      isFollowOn: followOn,
       battingTeam,
       bowlingTeam,
       totalRuns: 0,
@@ -1811,9 +1926,22 @@ console.log('[LIVE] getLiveScore populated:', {
 
     match.innings.push(newInnings);
     match.currentInnings = inningsNumber;
+    if (isTest) {
+      if (inningsNumber === TEST_MAX_INNINGS) {
+        const chase = testChaseState(match, match.innings[match.innings.length - 1]);
+        match.result ??= {};
+        match.result.target = chase?.target;
+        match.result.requiredRuns = chase?.requiredRuns;
+      }
+      if (followOn) {
+        match.commentary ??= [];
+        match.commentary.push({ over: 0, ball: 0, text: 'Follow-on enforced.', batsmanRuns: 0, totalRuns: 0, isWicket: false, timestamp: new Date() });
+      }
+      applyTestScoreDisplay(match);
+    }
     await match.save();
 
-    emitToMatch(matchId, 'liveScoreUpdate', { matchId, action: 'inningsStart', inningsNumber });
+    emitToMatch(matchId, 'liveScoreUpdate', { matchId, action: 'inningsStart', inningsNumber, followOn });
 
     return await Match.findById(matchId)
       .populate('team1', 'name shortName')
@@ -1843,12 +1971,13 @@ console.log('[LIVE] getLiveScore populated:', {
     // Older app builds send no innings number: refuse to finish a chase in
     // which not a single ball has been bowled yet (that is the repeated tap).
     const activeInnings = match.innings.find(i => i.inningsNumber === match.currentInnings);
-    if (match.currentInnings === 2 && activeInnings && options.force !== true) {
+    const lastInnings = isTestMatch(match) ? TEST_MAX_INNINGS : 2;
+    if (match.currentInnings === lastInnings && activeInnings && options.force !== true) {
       const balls = ((activeInnings.totalOvers || 0) * 6) + (activeInnings.totalBalls || 0);
       const started = balls > 0 || (activeInnings.totalRuns || 0) > 0 || (activeInnings.totalWickets || 0) > 0;
       const justStarted = activeInnings.startTime && (Date.now() - new Date(activeInnings.startTime).getTime()) < 2 * 60 * 1000;
       if (!started && (justStarted || !Number.isInteger(expectedInnings))) {
-        throw new ApiError(400, 'The 2nd innings has not started yet - bowl at least one ball before finishing the match.');
+        throw new ApiError(400, `The ${lastInnings === 2 ? '2nd' : '4th'} innings has not started yet - bowl at least one ball before finishing the match.`);
       }
     }
 
@@ -1870,6 +1999,30 @@ let currentInningsIndex = match.innings.findIndex(i => i.inningsNumber === match
 
     match.innings[currentInningsIndex].isCompleted = true;
     match.innings[currentInningsIndex].endTime = new Date();
+
+    if (isTestMatch(match)) {
+      const closing = match.innings[currentInningsIndex];
+      // Declaration: the batting side closes its innings with wickets in hand.
+      closing.isDeclared = options.declare === true && (closing.totalWickets || 0) < 10;
+      applyTestScoreDisplay(match);
+      const n = match.currentInnings;
+      if (n === 1 || (n === 3 && !finalizeTestResult(match))) {
+        await match.save();
+        return await scoringService.startInnings(matchId, n + 1);
+      }
+      if (n === 2) {
+        await match.save();
+        return await scoringService.startInnings(matchId, 3, { followOn: options.followOn === true });
+      }
+      if (n === TEST_MAX_INNINGS) finalizeTestResult(match, { force: true });
+      completeTestMatch(match);
+      match.markModified('result');
+      match.markModified('innings');
+      await match.save();
+      const finished = await populated();
+      emitToMatch(matchId, 'liveScoreUpdate', { matchId, action: 'matchCompleted', match: finished });
+      return finished;
+    }
 
     // Check if match is over
     if (match.currentInnings === 1) {
@@ -2112,7 +2265,24 @@ let currentInningsIndex = match.innings.findIndex(i => i.inningsNumber === match
     const match = await Match.findById(matchId);
     if (!match) throw new ApiError(404, 'Match not found');
 
-    if (match.status !== MATCH_STATUS.COMPLETED) {
+    if (match.status !== MATCH_STATUS.COMPLETED && isTestMatch(match)) {
+      const current = match.innings.find(i => i.inningsNumber === match.currentInnings);
+      if (current) { current.isCompleted = true; current.endTime = current.endTime || new Date(); }
+      // A Test stopped before the 4th innings is settled is a draw, unless
+      // the side batting twice already trails (innings defeat).
+      const settled = match.currentInnings >= 3 && finalizeTestResult(match, { force: true });
+      if (!settled) {
+        match.result ??= {};
+        match.result.winner = undefined;
+        match.result.margin = 'Draw';
+        match.result.method = 'draw';
+        match.result.message = 'Match drawn.';
+      }
+      completeTestMatch(match);
+      match.markModified('result');
+      match.markModified('innings');
+      await match.save();
+    } else if (match.status !== MATCH_STATUS.COMPLETED) {
       const didFinalize = finalizeSecondInningsResult(match, { force: true });
       if (!didFinalize) {
         match.status = MATCH_STATUS.COMPLETED;
@@ -2370,6 +2540,68 @@ let currentInningsIndex = match.innings.findIndex(i => i.inningsNumber === match
     };
   }
 };
+
+function applyTestScoreDisplay(match) {
+  if (!match.score) match.score = {};
+  for (const key of ['team1', 'team2']) {
+    const team = match[key];
+    const teamId = (team?._id || team)?.toString();
+    const played = (match.innings || []).filter(i => (i.battingTeam?._id || i.battingTeam)?.toString() === teamId);
+    if (!played.length) continue;
+    const last = played[played.length - 1];
+    match.score[key] = {
+      runs: last.totalRuns || 0,
+      wickets: last.totalWickets || 0,
+      overs: `${last.totalOvers || 0}.${last.totalBalls || 0}`,
+      innings: played.length,
+      display: testScoreDisplay(match, team)
+    };
+  }
+  match.markModified('score');
+}
+
+function completeTestMatch(match) {
+  for (const inn of match.innings || []) {
+    if (!inn.isCompleted) { inn.isCompleted = true; inn.endTime = inn.endTime || new Date(); }
+  }
+  match.status = MATCH_STATUS.COMPLETED;
+  match.result ??= {};
+  match.result.playerOfMatch = pickPlayerOfMatch(match);
+  applyTestScoreDisplay(match);
+  match.commentary ??= [];
+  match.commentary.push({ over: 0, ball: 0, text: match.result.message || 'Match completed.', batsmanRuns: 0, totalRuns: 0, isWicket: false, timestamp: new Date() });
+}
+
+/** Test-only state for the scorer app: follow-on option, lead/trail, target. */
+function buildTestState(match) {
+  const n = match.currentInnings || 1;
+  const current = (match.innings || []).find(i => i.inningsNumber === n);
+  const fo = followOnInfo(match);
+  const chase = n === TEST_MAX_INNINGS ? testChaseState(match, current) : null;
+  const first = (match.innings || []).find(i => i.inningsNumber === 1);
+  // While innings 2 is live, show whether the follow-on is in play so far.
+  const liveLead = n === 2 ? (first?.totalRuns || 0) - (current?.totalRuns || 0) : fo.lead;
+  return {
+    maxInnings: TEST_MAX_INNINGS,
+    currentInnings: n,
+    canDeclare: Boolean(current && !current.isCompleted && (current.totalWickets || 0) < 10),
+    followOnThreshold: fo.threshold,
+    firstInningsLead: liveLead,
+    followOnAvailable: liveLead >= fo.threshold,
+    target: chase?.target ?? null,
+    requiredRuns: chase?.requiredRuns ?? null,
+    innings: (match.innings || []).map(i => ({
+      inningsNumber: i.inningsNumber,
+      battingTeam: i.battingTeam?._id || i.battingTeam,
+      runs: i.totalRuns || 0,
+      wickets: i.totalWickets || 0,
+      overs: `${i.totalOvers || 0}.${i.totalBalls || 0}`,
+      isDeclared: Boolean(i.isDeclared),
+      isFollowOn: Boolean(i.isFollowOn),
+      isCompleted: Boolean(i.isCompleted)
+    }))
+  };
+}
 
 function finalizeSecondInningsResult(match, { force = false, continueAfterTarget = false } = {}) {
   const first = match.innings?.[0];
